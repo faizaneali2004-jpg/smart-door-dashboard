@@ -1,10 +1,8 @@
-import json
 import os
-import threading
+import time
 
 import boto3
 import pandas as pd
-import paho.mqtt.client as mqtt
 import streamlit as st
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -13,8 +11,7 @@ st.set_page_config(page_title="Smart Door Security Dashboard", page_icon="🔐",
 AWS_REGION = os.getenv("AWS_REGION", "ap-southeast-2")
 DYNAMODB_TABLE = os.getenv("DYNAMODB_TABLE", "SmartDoorEvents")
 
-BROKER = "10.221.100.82"          # same broker as the ESP32
-EVENT_TOPIC = "smartdoor/door01/events"
+IOT_ENDPOINT = "apc6k6zr0l6j8-ats.iot.ap-southeast-2.amazonaws.com"
 CMD_TOPIC = "smartdoor/door01/commands"
 PIN_REPLIES = ("SYSTEM ARMED", "SYSTEM DISARMED", "WRONG PIN ATTEMPT")
 
@@ -22,36 +19,29 @@ st.title("🔐 Smart Door Security System")
 st.caption("Live event monitoring from your AWS DynamoDB table")
 
 
+def read_items():
+    table = boto3.resource("dynamodb", region_name=AWS_REGION).Table(DYNAMODB_TABLE)
+    response = table.scan()
+    items = response.get("Items", [])
+    while "LastEvaluatedKey" in response:
+        response = table.scan(ExclusiveStartKey=response["LastEvaluatedKey"])
+        items.extend(response.get("Items", []))
+    return items
+
+
 def send_pin(pin):
-    """Send the PIN to the ESP32 and wait up to 5 s for its answer."""
-    reply = {}
-    done = threading.Event()
+    """Send the PIN through AWS IoT and wait for the ESP32's answer in DynamoDB."""
+    old_ids = {item.get("event_id") for item in read_items()}
+    iot = boto3.client("iot-data", region_name=AWS_REGION,
+                       endpoint_url=f"https://{IOT_ENDPOINT}")
+    iot.publish(topic=CMD_TOPIC, qos=1, payload=pin)
 
-    def on_connect(client, userdata, flags, rc, props):
-        client.subscribe(EVENT_TOPIC, qos=1)
-
-    def on_subscribe(client, userdata, mid, rc_list, props):
-        client.publish(CMD_TOPIC, pin, qos=1)   # send only after we are listening
-
-    def on_message(client, userdata, msg):
-        try:
-            event = json.loads(msg.payload).get("event")
-        except (ValueError, AttributeError):
-            return
-        if event in PIN_REPLIES:
-            reply["event"] = event
-            done.set()
-
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    client.on_connect = on_connect
-    client.on_subscribe = on_subscribe
-    client.on_message = on_message
-    client.connect(BROKER, 1883)
-    client.loop_start()
-    done.wait(5)
-    client.disconnect()
-    client.loop_stop()
-    return reply.get("event")
+    for _ in range(10):
+        time.sleep(1.5)
+        for item in read_items():
+            if item.get("event_id") not in old_ids and item.get("event") in PIN_REPLIES:
+                return item["event"]
+    return None
 
 
 # ---------- Backup keypad ----------
@@ -64,8 +54,8 @@ with st.form("pin_form", clear_on_submit=True):
 if sent and pin:
     try:
         result = send_pin(pin)
-    except OSError as error:
-        st.error(f"Could not reach the broker: {error}")
+    except (BotoCoreError, ClientError) as error:
+        st.error(f"AWS error: {error}")
     else:
         if result == "SYSTEM DISARMED":
             st.success("✅ Correct PIN: system DISARMED, you can open the door.")
@@ -74,18 +64,7 @@ if sent and pin:
         elif result == "WRONG PIN ATTEMPT":
             st.error("❌ Wrong attempt!")
         else:
-            st.warning("No reply from the ESP32. Check that it is on and connected.")
-
-
-# ---------- AWS data ----------
-def read_items():
-    table = boto3.resource("dynamodb", region_name=AWS_REGION).Table(DYNAMODB_TABLE)
-    response = table.scan()
-    items = response.get("Items", [])
-    while "LastEvaluatedKey" in response:
-        response = table.scan(ExclusiveStartKey=response["LastEvaluatedKey"])
-        items.extend(response.get("Items", []))
-    return items
+            st.warning("No reply from the ESP32. Check the ESP32 and the gateway.")
 
 
 with st.sidebar:
