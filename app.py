@@ -14,6 +14,7 @@ DYNAMODB_TABLE = os.getenv("DYNAMODB_TABLE", "SmartDoorEvents")
 IOT_ENDPOINT = "apc6k6zr0l6j8-ats.iot.ap-southeast-2.amazonaws.com"
 CMD_TOPIC = "smartdoor/door01/commands"
 PIN_REPLIES = ("SYSTEM ARMED", "SYSTEM DISARMED", "WRONG PIN ATTEMPT")
+MODE_ICONS = {"ACTIVE": "⚡", "LIGHT SLEEP": "🌙", "DEEP SLEEP": "💤"}
 
 st.title("🔐 Smart Door Security System")
 st.caption("Live event monitoring from your AWS DynamoDB table")
@@ -64,7 +65,8 @@ if sent and pin:
         elif result == "WRONG PIN ATTEMPT":
             st.error("❌ Wrong attempt!")
         else:
-            st.warning("No reply from the ESP32. Check the ESP32 and the gateway.")
+            st.warning("No reply from the ESP32. It may be asleep: wake it at the door "
+                       "or keypad, then try again. Also check the gateway.")
 
 
 with st.sidebar:
@@ -111,19 +113,31 @@ def dashboard():
     else:
         security = "UNKNOWN"
 
+    power_mode = "UNKNOWN"
+    mode_since = None
+    if "power_mode" in df.columns:
+        mode_rows = df[df["power_mode"].notna()]
+        if not mode_rows.empty:
+            power_mode = str(mode_rows.iloc[0]["power_mode"]).upper()
+            mode_since = mode_rows.iloc[0].get("timestamp")
+
     st.divider()
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Door Status", door_status)
     c2.metric("Security Status", security)
-    c3.metric("Device ID", str(latest.get("device_id", "UNKNOWN")))
-    c4.metric("Latest Event", str(latest.get("event", "UNKNOWN")))
+    c3.metric("Power Mode", power_mode)
+    c4.metric("Device ID", str(latest.get("device_id", "UNKNOWN")))
+    c5.metric("Latest Event", str(latest.get("event", "UNKNOWN")))
 
     st.subheader("Security Indicators")
-    left, right = st.columns(2)
+    left, middle, right = st.columns(3)
     door_icon = {"OPEN": "🔴", "CLOSED": "🟢"}.get(door_status, "⚪")
     armed_icon = {"ARMED": "🟢", "DISARMED": "🔴"}.get(security, "⚪")
     left.markdown(f"### {door_icon} DOOR {door_status}")
-    right.markdown(f"### {armed_icon} SECURITY {security}")
+    middle.markdown(f"### {armed_icon} SECURITY {security}")
+    right.markdown(f"### {MODE_ICONS.get(power_mode, '⚪')} MODE {power_mode}")
+    if mode_since:
+        right.caption(f"Last reported: {mode_since}")
 
     st.subheader("Event History")
     st.dataframe(df.drop(columns=["_sort_time"], errors="ignore"), hide_index=True)
