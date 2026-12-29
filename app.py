@@ -113,13 +113,18 @@ def dashboard():
     else:
         security = "UNKNOWN"
 
+    # The mode comes from "MODE ..." event names or the power_mode field.
+    # It stays UNKNOWN until the ESP32 has reported a mode at least once.
     power_mode = "UNKNOWN"
     mode_since = None
-    if "power_mode" in df.columns:
-        mode_rows = df[df["power_mode"].notna()]
-        if not mode_rows.empty:
-            power_mode = str(mode_rows.iloc[0]["power_mode"]).upper()
-            mode_since = mode_rows.iloc[0].get("timestamp")
+    names = df["event"].fillna("").astype(str) if "event" in df.columns else None
+    reports_mode = "power_mode" in df.columns or (
+        names is not None and names.str.startswith("MODE ").any())
+    if reports_mode:
+        # any event other than "MODE ..." is sent while the board is active
+        name = str(latest.get("event", ""))
+        power_mode = name[5:] if name.startswith("MODE ") else "ACTIVE"
+        mode_since = latest.get("timestamp")
 
     st.divider()
     c1, c2, c3, c4, c5 = st.columns(5)
